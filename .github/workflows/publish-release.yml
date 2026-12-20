@@ -32,9 +32,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GH_TOKEN: ${{ secrets['GITHUB_TOKEN'] }}
+      SUPABASE_URL: ${{ secrets['SUPABASE_URL'] }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets['SUPABASE_SERVICE_ROLE_KEY'] }}
       APP_ID: ${{ inputs['app_id'] }}
       APP_SLUG: ${{ inputs['app_slug'] }}
       VERSION: ${{ inputs['version'] }}
@@ -45,6 +45,7 @@ jobs:
     steps:
       - name: Download and merge staged chunks
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           mkdir -p /tmp/release_work
           cd /tmp/release_work
           : > "$FILE_NAME"
@@ -52,7 +53,7 @@ jobs:
             curl -fsSL \
               -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
               -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-              "${SUPABASE_URL}/storage/v1/object/release-staging/${STORAGE_PREFIX}/chunk_${i}" \
+              "${BASE_URL}/storage/v1/object/release-staging/${STORAGE_PREFIX}/chunk_${i}" \
               -o "chunk_${i}"
             cat "chunk_${i}" >> "$FILE_NAME"
             rm -f "chunk_${i}"
@@ -63,20 +64,21 @@ jobs:
         run: |
           cd /tmp/release_work
           TAG="${APP_SLUG}-v${VERSION}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "${APP_SLUG} v${VERSION}" --notes "Official ShellaTeam release for ${APP_SLUG} v${VERSION}."
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target main --title "${APP_SLUG} v${VERSION}" --notes "Official ShellaTeam release for ${APP_SLUG} v${VERSION}."
           fi
-          gh release upload "$TAG" "$FILE_NAME" --clobber
+          gh release upload "$TAG" "$FILE_NAME" --repo "$GITHUB_REPOSITORY" --clobber
           DOWNLOAD_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${FILE_NAME}"
           echo "DOWNLOAD_URL=$DOWNLOAD_URL" >> "$GITHUB_ENV"
 
       - name: Register permanent mirror in Supabase
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           curl -fsSL -X PATCH \
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
-            "${SUPABASE_URL}/rest/v1/app_download_mirrors?app_id=eq.${APP_ID}" \
+            "${BASE_URL}/rest/v1/app_download_mirrors?app_id=eq.${APP_ID}" \
             -d '{"is_primary": false}'
 
           curl -fsSL -X POST \
@@ -84,7 +86,7 @@ jobs:
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
             -H "Prefer: resolution=merge-duplicates" \
-            "${SUPABASE_URL}/rest/v1/app_download_mirrors?on_conflict=app_id,url" \
+            "${BASE_URL}/rest/v1/app_download_mirrors?on_conflict=app_id,url" \
             -d "$(jq -n \
               --arg app_id "$APP_ID" \
               --arg url "$DOWNLOAD_URL" \
@@ -95,15 +97,16 @@ jobs:
             -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
             -H "Content-Type: application/json" \
-            "${SUPABASE_URL}/rest/v1/apps?id=eq.${APP_ID}" \
+            "${BASE_URL}/rest/v1/apps?id=eq.${APP_ID}" \
             -d "$(jq -n --arg file_size "$FILE_SIZE_LABEL" '{file_size: $file_size}')"
 
       - name: Cleanup temporary chunks from Supabase Storage
         if: always()
         run: |
+          BASE_URL="${SUPABASE_URL%/}"
           for ((i=0; i<CHUNK_COUNT; i++)); do
             curl -sS -X DELETE \
               -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
               -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
-              "${SUPABASE_URL}/storage/v1/object/release-staging/${STORAGE_PREFIX}/chunk_${i}" >/dev/null || true
+              "${BASE_URL}/storage/v1/object/release-staging/${STORAGE_PREFIX}/chunk_${i}" >/dev/null || true
           done
