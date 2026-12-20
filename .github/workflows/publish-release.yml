@@ -1,1 +1,101 @@
-
+name: Publish App Binary to GitHub Release
+​on:
+workflow_dispatch:
+inputs:
+app_id:
+required: true
+type: string
+app_slug:
+required: true
+type: string
+version:
+required: true
+type: string
+file_name:
+required: true
+type: string
+chunk_count:
+required: true
+type: string
+storage_prefix:
+required: true
+type: string
+file_size_label:
+required: true
+type: string
+​permissions:
+contents: write
+​jobs:
+publish:
+runs-on: ubuntu-latest
+env:
+GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+APP_ID: ${{ inputs.app_id }}
+APP_SLUG: ${{ inputs.app_slug }}
+VERSION: ${{ inputs.version }}
+FILE_NAME: ${{ inputs.file_name }}
+CHUNK_COUNT: ${{ inputs.chunk_count }}
+STORAGE_PREFIX: {{ inputs.storage_prefix }}
+FILE_SIZE_LABEL: ${{ inputs.file_size_label }}
+steps:
+- name: Download and merge staged chunks
+run: |
+mkdir -p /tmp/release_work
+cd /tmp/release_work
+: > "$FILE_NAME"
+for ((i=0; i<CHUNK_COUNT; i++)); do
+curl -fsSL \
+-H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+"${SUPABASE_URL}/storage/v1/object/release-staging/${STORAGE_PREFIX}/chunk_${i}" \
+-o "chunk_${i}"
+cat "chunk_{i}" >> "FILE_NAME"
+rm -f "chunk_{i}"
+done
+ls -lh "$FILE_NAME"
+​- name: Create or update GitHub Release and upload binary
+run: |
+cd /tmp/release_work
+TAG="{APP_SLUG}-v{VERSION}"
+if ! gh release view "TAG" >/dev/null 2>&1; then
+gh release create "$TAG" --title "${APP_SLUG} v{VERSION}" --notes "Official ShellaTeam release for {APP_SLUG} v{VERSION}."
+fi
+gh release upload "TAG" "$FILE_NAME" --clobber
+DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/{TAG}/${FILE_NAME}"
+echo "DOWNLOAD_URL=$DOWNLOAD_URL" >> "$GITHUB_ENV"
+​- name: Register permanent mirror in Supabase
+run: |
+curl -fsSL -X PATCH 
+-H "Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}" \
+-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+-H "Content-Type: application/json" \
+"${SUPABASE_URL}/rest/v1/app_download_mirrors?app_id=eq.{APP_ID}" 
+-d '{"is_primary": false}'
+​curl -fsSL -X POST 
+-H "Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}" \
+-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+-H "Content-Type: application/json" \
+-H "Prefer: resolution=merge-duplicates" \
+"${SUPABASE_URL}/rest/v1/app_download_mirrors?on_conflict=app_id,url" \
+-d "(jq -n 
+--arg app_id "$APP_ID" 
+--arg url "$DOWNLOAD_URL" 
+--arg file_size "$FILE_SIZE_LABEL" 
+'{app_id: $app_id, host: "github_releases", label: "GitHub Releases", url: $url, is_primary: true, permanence: "permanent", file_size: $file_size, sort_order: 0}')"
+​curl -fsSL -X PATCH 
+-H "Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}" \
+-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+-H "Content-Type: application/json" \
+"${SUPABASE_URL}/rest/v1/apps?id=eq.{APP_ID}" 
+-d "$(jq -n --arg file_size "$FILE_SIZE_LABEL" '{file_size: $file_size}')"
+​- name: Cleanup temporary chunks from Supabase Storage
+if: always()
+run: |
+for ((i=0; i<CHUNK_COUNT; i++)); do
+curl -sS -X DELETE 
+-H "Authorization: Bearer {SUPABASE_SERVICE_ROLE_KEY}" \
+-H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+"${SUPABASE_URL}/storage/v1/object/release-staging/{STORAGE_PREFIX}/chunk_${i}" >/dev/null || true
+done
